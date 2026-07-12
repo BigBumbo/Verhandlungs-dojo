@@ -1012,7 +1012,7 @@ function aukFinish(won){
   }
   if(!won&&held)txt.push("Kein Zuschlag, Kapital intakt. Der nächste Saal kommt bestimmt. Nichtstun ist im Auktionssaal oft der profitabelste Zug.");
   A.pts=pts;A.summary=txt.join(" ");
-  S.points+=pts;save();rAuktion();
+  S.points+=pts;if(S.mem)S.mem.xp=(S.mem.xp||0)+(held?5:0);save();rAuktion();
 }
 // ================= PRAXIS-LOG =================
 function addPraxis(){
@@ -1022,7 +1022,7 @@ function addPraxis(){
   if(!typ||!geg){S.err="Mindestens Typ und Gegenüber angeben.";return rPraxis();}
   S.praxis.push({date:today(),typ,geg:geg.slice(0,60),erg,zahl:zahl.slice(0,20),anker:chk("panker"),konz:chk("pkonz"),takt:takt.slice(0,120),notiz:notiz.slice(0,240)});
   if(S.praxis.length>100)S.praxis=S.praxis.slice(-100);
-  S.points+=5;S.err=null;save();rPraxis();
+  S.points+=5;if(S.mem)S.mem.xp=(S.mem.xp||0)+10;S.err=null;save();rPraxis();
 }
 function delPraxis(i){S.praxis.splice(i,1);save();rPraxis();}
 function savePrep(){
@@ -1030,17 +1030,143 @@ function savePrep(){
   S.lastPrep={date:today(),was:g("vwas"),ziel:g("vziel"),limit:g("vlimit"),batna:g("vbatna"),fokus:g("vfokus")};
   save();rPraxis();
 }
+// ================= MEISTER (Langzeit-Gedächtnis, komplett offline) =================
+function defMem(){return {xp:0,lastVisit:null,gap:0,days:[],auftrag:null,auftragDim:null,lastDoneAuftrag:null,auftraegeDone:0,missed:{},erkannt:{}};}
+const RAENGE=[[0,"Novize des Salons"],[150,"Geselle"],[400,"Feilscher"],[800,"Taktiker"],[1400,"Stratege"],[2200,"Meisterschüler"],[3200,"Meister des Salons"]];
+function rangOf(xp){let r=RAENGE[0];for(const x of RAENGE)if(xp>=x[0])r=x;return r;}
+function naechsterRang(xp){for(const x of RAENGE)if(xp<x[0])return x;return null;}
+function memTick(){
+  const t=today();const M=S.mem;if(!M)return;
+  if(M.lastVisit!==t){
+    if(M.lastVisit){M.gap=Math.round((new Date(t)-new Date(M.lastVisit))/86400000);}else M.gap=0;
+    M.days.push(t);if(M.days.length>400)M.days=M.days.slice(-400);
+    M.lastVisit=t;save();
+  }
+}
+function streak(){
+  const d=S.mem.days;if(!d.length)return 0;
+  let s=1;for(let i=d.length-1;i>0;i--){const diff=Math.round((new Date(d[i])-new Date(d[i-1]))/86400000);if(diff===1)s++;else if(diff>1)break;}
+  const last=Math.round((new Date(today())-new Date(d[d.length-1]))/86400000);
+  return last<=1?s:0;
+}
+const DIM_FOKUS={"Anker & Zielhöhe":0,"Fragen & Schweigen (Informationsmacht)":1,"Taktische Empathie (Voss)":2,"Konzessionsmanagement":3,"Taktik-Erkennung & Konter":8,"Souveränität (keine Bedürftigkeit)":9,"Ergebnis":7};
+function newAuftrag(){
+  const p=aggProgress();let dim=null,idx;
+  if(p){const cands=DIMS7.filter(d=>p.dimAvg[d]!=null).sort((a,b)=>p.dimAvg[a]-p.dimAvg[b]);dim=cands[0]||null;}
+  if(dim&&S.mem.auftragDim===dim){idx=10+Math.floor(Math.random()*3);}
+  else if(dim)idx=DIM_FOKUS[dim];
+  else idx=Math.floor(Math.random()*FOCI.length);
+  S.mem.auftragDim=dim;
+  S.mem.auftrag={text:FOCI[idx],dim:dim||"Allgemein",seit:today(),erfolge:0,versuche:0,ziel:2};
+  save();
+}
+function memAfterRound(deb){
+  const M=S.mem;if(!M)return;
+  M.xp=(M.xp||0)+Math.round((deb.gesamt||0)/10);
+  (deb.taktiken_gegner||[]).forEach(t=>{const k=String(t.taktik).slice(0,60);
+    if(t.erkannt)M.erkannt[k]=(M.erkannt[k]||0)+1;else M.missed[k]=(M.missed[k]||0)+1;});
+  if(deb.fokus&&deb.fokus.erfuellt)M.xp+=5;
+  const A=M.auftrag;
+  if(A&&S.sc&&S.sc.focus===A.text){
+    A.versuche++;
+    if(deb.fokus&&deb.fokus.erfuellt){A.erfolge++;
+      if(A.erfolge>=A.ziel){M.auftraegeDone=(M.auftraegeDone||0)+1;M.xp+=25;M.lastDoneAuftrag=A.text;M.auftrag=null;}}
+  }
+}
+function erzfeind(){
+  let best=null,bn=0;
+  for(const k in S.mem.missed){const m=S.mem.missed[k],e=S.mem.erkannt[k]||0;if(m>=2&&m>e&&m>bn){bn=m;best=k;}}
+  return best?{name:best,n:bn,e:S.mem.erkannt[best]||0}:null;
+}
+function meisterSagt(){
+  const M=S.mem,p=aggProgress(),s=[];
+  const st=streak();
+  if(M.gap>=3)s.push("Du warst "+M.gap+" Tage fort. Ein Meister wird man nicht in Wellen, sondern im Takt: Lieber jeden Tag zehn Minuten als einmal die Woche zwei Stunden.");
+  else if(st>=3)s.push(st+" Tage in Folge im Dojo. Genau so entsteht Virtù: Rhythmus schlägt Intensität.");
+  const ef=erzfeind();
+  if(ef)s.push("Dein Erzfeind heißt \u201E"+ef.name+"\u201C: "+ef.n+"-mal übersehen, nur "+ef.e+"-mal erkannt. Vor der nächsten Runde: Lies den Konter in der Kartei und sprich ihn einmal laut.");
+  if(p){
+    if(p.trend>=8)s.push("Deine letzten fünf Runden liegen "+p.trend+" Punkte über deinem früheren Schnitt. Der Fortschritt ist messbar, nicht gefühlt.");
+    if(p.trend<=-8)s.push("Deine letzten fünf Runden liegen "+Math.abs(p.trend)+" Punkte unter deinem Schnitt. Kein Drama, aber ein Signal: Zurück zu einer Sache, langsamer, sauberer.");
+    if(p.n>=6){const l6=p.gs.slice(-6);const span=Math.max(...l6)-Math.min(...l6);
+      if(span<=8&&p.avgG>=60)s.push("Du bewegst dich seit sechs Runden auf einem Plateau um "+p.avgG+". Plateaus bricht man mit Druck: Stufe rauf, oder nur noch Blitz-Runden diese Woche.");}
+    if(p.mAvg&&p.mAvg.fnb<0.4)s.push("In den meisten Runden ankert die Gegenseite zuerst, und du rechnest in ihrem Rahmen. Das ist dein teuerstes Muster: Erster Anker, präzise Zahl, Weil davor.");
+    const M5=S.history.filter(h=>h.m).slice(-5),Mprev=S.history.filter(h=>h.m).slice(0,-5);
+    if(M5.length>=3&&Mprev.length>=3){const a5=M5.reduce((x,h)=>x+h.m.soft,0)/M5.length;const ap=Mprev.reduce((x,h)=>x+h.m.soft,0)/Mprev.length;
+      if(a5<=ap-1)s.push("Dein Filter wird leiser: im Schnitt "+a5.toFixed(1)+" Weichmacher pro Runde statt früher "+ap.toFixed(1)+". Weiter so, bis es null sind.");
+      else if(a5>=ap+1)s.push("Dein Filter meldet sich zurück: "+a5.toFixed(1)+" Weichmacher pro Runde, früher "+ap.toFixed(1)+". Heute eine Runde Direktheits-Drill, bevor du verhandelst.");}
+  }
+  if(S.praxis.length>=3&&p&&p.mAvg){
+    const ank=S.praxis.filter(x=>x.anker).length/S.praxis.length;
+    if(ank<p.mAvg.fnb-0.15)s.push("Im Ernstfall überlässt du den ersten Anker öfter der Gegenseite als im Training. Die Technik sitzt, der Mut fehlt am echten Tisch: Nimm deine Vorbereitungskarte mit und lies die Zielzahl laut, bevor du klingelst.");
+  }
+  if(!s.length)s.push(p?"Solide Arbeit, kein akutes Muster. Also gilt das Grundgesetz: erster Anker, Fragen vor Zahlen, nichts geben ohne Gegenforderung.":"Wir kennen uns noch kaum. Spiel drei Voll-Verhandlungen, dann lese ich dich wie ein aufgeschlagenes Auktionsprotokoll.");
+  return s.slice(0,3);
+}
+const MEISTER_TIPPS={"Anker & Zielhöhe":"Sprich vor dem Spiegel: \u201EMeine Recherche sagt X, deshalb liegt mein Angebot bei 460.\u201C Erst das Weil, dann die krumme Zahl, dann Stille.","Fragen & Schweigen (Informationsmacht)":"Nimm dir vor: Die ersten drei Züge jeder Runde sind Fragen. \u201EWie kommt es, dass Sie verkaufen?\u201C öffnet mehr Türen als jedes Argument.","Taktische Empathie (Voss)":"Ein Satz, der fast immer passt: \u201EEs klingt, als wäre Ihnen wichtig, dass das gut über die Bühne geht.\u201C Benennen, dann schweigen.","Konzessionsmanagement":"Dein Pflichtsatz vor jeder Bewegung: \u201EWenn ich Ihnen da entgegenkomme, was bekomme ich dafür?\u201C Ohne Antwort keine Bewegung.","Taktik-Erkennung & Konter":"Erkennen ohne Benennen ist halbe Miete. Sag es ruhig und freundlich: \u201EDas Spiel mit der Frist kenne ich. Reden wir über den Zustand.\u201C","Souveränität (keine Bedürftigkeit)":"Maximal zwei Sätze pro Zug. Nach jeder Zahl: Mund zu, Hände ruhig, die Stille gehört der Gegenseite.","Ergebnis":"Schreib das Ziel als krumme Zahl auf, bevor du startest, und geh in dem Moment, in dem deine Grenze reißt. Ein Nicht-Deal ist ein Ergebnis."};
+function meisterHubZeile(){
+  const r=rangOf(S.mem.xp||0);const A=S.mem.auftrag;
+  return "Rang: "+r[1]+" · "+(A?("Auftrag läuft: "+A.erfolge+"/"+A.ziel+" erfüllt"):"Kein aktiver Auftrag — hol dir einen.");
+}
+function memExportLine(){
+  const r=rangOf(S.mem.xp||0);const ef=erzfeind();const A=S.mem.auftrag;
+  return "Rang "+r[1]+" ("+(S.mem.xp||0)+" XP) | Trainingstage gesamt: "+S.mem.days.length+" | Aufträge erledigt: "+(S.mem.auftraegeDone||0)+(A?" | Aktueller Auftrag: "+A.text+" ("+A.erfolge+"/"+A.ziel+")":"")+(ef?" | Erzfeind-Taktik: "+ef.name+" ("+ef.n+"x übersehen)":"");
+}
+function backupAll(){
+  const payload=localStorage.getItem("dojo_v1")||"{}";
+  const blob=new Blob([payload],{type:"application/json;charset=utf-8"});
+  const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="dojo-gedaechtnis-"+today()+".json";document.body.appendChild(a);a.click();document.body.removeChild(a);
+}
+function restoreAll(){
+  const ta=document.getElementById("restorebox");if(!ta||!ta.value.trim())return;
+  try{const d=JSON.parse(ta.value.trim());if(!d||typeof d!=="object")throw new Error("kein Objekt");
+    localStorage.setItem("dojo_v1",JSON.stringify(d));load();S.day=today();memTick();S.err=null;go("meister");
+  }catch(e){S.err="Wiederherstellung fehlgeschlagen: "+e.message;rMeister();}
+}
+function rMeister(){
+  memTick();
+  const M=S.mem,p=aggProgress();
+  const r=rangOf(M.xp||0),nx=naechsterRang(M.xp||0);
+  const prog=nx?Math.round(100*((M.xp||0)-r[0])/(nx[0]-r[0])):100;
+  const worte=meisterSagt().map(t=>'<div class="qline" style="font-size:15px">'+esc(t)+'</div>').join("");
+  const A=M.auftrag;
+  const weakDim=p?DIMS7.filter(d=>p.dimAvg[d]!=null).sort((a,b)=>p.dimAvg[a]-p.dimAvg[b])[0]:null;
+  const tipp=weakDim?MEISTER_TIPPS[weakDim]:MEISTER_TIPPS["Anker & Zielhöhe"];
+  const plan=[];
+  if(weakDim==="Taktik-Erkennung & Konter"||!p)plan.push(["startQuiz()","Taktik-Blitz","Augen schärfen: 5 Züge unter Zeit"]);
+  if(weakDim==="Souveränität (keine Bedürftigkeit)")plan.push(["startDirekt()","Direktheits-Drill","Weichmacher tilgen, Nein trainieren"]);
+  if(weakDim==="Taktische Empathie (Voss)"||weakDim==="Fragen & Schweigen (Informationsmacht)")plan.push(["startDrill()","Konter-Drill","Wörtliche Konter unter Druck"]);
+  if(p&&p.avgG>=68)plan.push(["startRound(3)","Stufe 4: Der Manipulator","Du bist bereit für die volle Klaviatur"]);
+  else plan.push(["startRandom(false)","Voll-Verhandlung","Anwenden, was der Auftrag verlangt"]);
+  if(p&&p.n>=4&&S.history.every(h=>!/⚡/.test(h.titel)))plan.push(["startRandom(true)","Blitz-Runde","Gegen den Perfektionismus: entscheiden statt polieren"]);
+  const planHtml=plan.slice(0,3).map(x=>tile(x[0],"EMPFOHLEN",x[1],x[2])).join("");
+  app.innerHTML=topbar("Meister-Salon · Dein Gedächtnis")+
+  '<div class="card gold"><div style="display:flex;justify-content:space-between;align-items:baseline"><span class="label">Dein Rang</span><span class="serif" style="font-size:20px;color:var(--gold)">'+esc(r[1])+'</span></div>'+
+  '<div class="bar"><div style="width:'+prog+'%"></div></div>'+
+  '<div class="small" style="margin-top:6px">'+(M.xp||0)+' XP'+(nx?' · nächster Rang \u201E'+esc(nx[1])+'\u201C bei '+nx[0]+' XP':' · höchster Rang erreicht')+' · Trainingstage: '+M.days.length+' · Serie: '+streak()+' Tag(e) · Aufträge erledigt: '+(M.auftraegeDone||0)+'</div></div>'+
+  '<div class="paperbox" style="margin-top:12px"><div class="label" style="color:var(--golddim)">Der Meister erinnert sich</div>'+worte+'</div>'+
+  (A?'<div class="card"><span class="label">Dein aktiver Auftrag</span><div class="serif" style="font-size:16px;margin-top:4px">'+esc(A.text)+'</div><div class="small" style="margin-top:4px">Baustelle: '+esc(A.dim)+' · Erfüllt in '+A.erfolge+' von '+A.ziel+' Runden ('+A.versuche+' Versuche) · seit '+esc(A.seit)+'</div><div class="small" style="margin-top:4px">Der Auftrag wird automatisch zur Fokus-Technik deiner nächsten Zufallsrunden. Zweimal sauber umgesetzt = erledigt (+25 XP).</div><button class="btn primary" onclick="startRandom(false)">Auftrag jetzt angehen →</button></div>'
+  :'<div class="card ox"><span class="label">Kein aktiver Auftrag</span><div class="small" style="margin-top:6px">'+(M.lastDoneAuftrag?'Zuletzt erledigt: \u201E'+esc(M.lastDoneAuftrag)+'\u201C. ':'')+'Der Meister wählt deinen Auftrag nach deiner schwächsten Dimension.</div><button class="btn primary" onclick="newAuftrag();rMeister()">Neuen Auftrag erhalten</button></div>')+
+  '<div class="goldbox"><div style="font-size:10px;letter-spacing:.2em;font-weight:700">MEISTER-TIPP · '+esc(weakDim?weakDim.split(" (")[0]:"Grundlagen")+'</div><div class="serif" style="font-style:italic;font-size:15px;margin-top:6px">'+esc(tipp)+'</div></div>'+
+  '<div style="margin-top:14px"><span class="label">Dein Trainingsplan für heute</span><div class="grid2" style="margin-top:8px">'+planHtml+'</div></div>'+
+  '<details class="card"><summary style="margin-top:0"><span class="label">Gedächtnis sichern & übertragen</span></summary>'+
+  '<div class="small" style="margin-top:8px">Dein gesamtes Gedächtnis (Fortschritt, Rang, Aufträge, Praxis-Log) liegt lokal in diesem Browser. Sichere es regelmäßig als Datei, oder übertrage es so auf ein anderes Gerät.</div>'+
+  '<button class="btn primary" onclick="backupAll()">Gedächtnis als Datei sichern</button>'+
+  '<div class="small" style="margin-top:10px">Wiederherstellen: Inhalt der Sicherungsdatei hier einfügen.</div>'+
+  '<textarea id="restorebox" class="exp" placeholder="{\u2026Inhalt der dojo-gedaechtnis-Datei\u2026}" style="margin-top:6px"></textarea>'+
+  '<button class="btn paper" onclick="restoreAll()">Wiederherstellen</button>'+(S.err?'<div class="err">'+esc(S.err)+'</div>':"")+'</details>';
+}
 // ================= ZUSTAND & SPEICHER =================
 const today=()=>new Date().toISOString().slice(0,10);
 let S={engine:"offline",apiKey:"",model:"claude-sonnet-4-6",screen:"hub",points:0,day:today(),
-  stats:{blitzRight:0,blitzTotal:0,drillSum:0,drillN:0},history:[],best:0,challenges:[],vocab:{},praxis:[],lastPrep:null,
+  stats:{blitzRight:0,blitzTotal:0,drillSum:0,drillN:0},history:[],best:0,challenges:[],vocab:{},praxis:[],lastPrep:null,mem:defMem(),
   quizSet:[],qIdx:0,qPicked:null,qTime:20,
   drillItem:null,drillResult:null,drillLoading:false,esk:null,
   direkt:null,vok:null,blitzMode:false,
   level:null,levelHidden:false,sc:null,off:null,msgs:[],ending:false,debrief:null,err:null,loading:false};
 let qTimer=null,eskT=null,btT=null;
-function save(){try{localStorage.setItem("dojo_v1",JSON.stringify({engine:S.engine,apiKey:S.apiKey,model:S.model,day:S.day,points:S.points,stats:S.stats,history:S.history.slice(-200),best:S.best,challenges:S.challenges.slice(0,40),vocab:S.vocab,praxis:S.praxis.slice(-100),lastPrep:S.lastPrep}));}catch(e){}}
-function load(){try{const d=JSON.parse(localStorage.getItem("dojo_v1")||"null");if(d){S.engine=d.engine||"offline";S.apiKey=d.apiKey||"";S.model=d.model||S.model;S.history=d.history||[];S.best=d.best||0;S.challenges=d.challenges||[];S.vocab=d.vocab||{};S.praxis=d.praxis||[];S.lastPrep=d.lastPrep||null;
+function save(){try{localStorage.setItem("dojo_v1",JSON.stringify({engine:S.engine,apiKey:S.apiKey,model:S.model,day:S.day,points:S.points,stats:S.stats,history:S.history.slice(-200),best:S.best,challenges:S.challenges.slice(0,40),vocab:S.vocab,praxis:S.praxis.slice(-100),lastPrep:S.lastPrep,mem:S.mem}));}catch(e){}}
+function load(){try{const d=JSON.parse(localStorage.getItem("dojo_v1")||"null");if(d){S.engine=d.engine||"offline";S.apiKey=d.apiKey||"";S.model=d.model||S.model;S.history=d.history||[];S.best=d.best||0;S.challenges=d.challenges||[];S.vocab=d.vocab||{};S.praxis=d.praxis||[];S.lastPrep=d.lastPrep||null;S.mem=Object.assign(defMem(),d.mem||{});
   if(d.day===today()){S.points=d.points||0;S.stats=d.stats||S.stats;S.day=d.day;}else{S.day=today();S.stats.auk=(d.stats&&d.stats.auk)||S.stats.auk;}}}catch(e){}}
 const GOAL=100;
 const app=document.getElementById("app");
@@ -1050,7 +1176,7 @@ function clearTimers(){if(qTimer){clearInterval(qTimer);qTimer=null;}if(eskT){cl
 function topbar(t){return '<div class="topbar"><div class="label">'+t+'</div><div style="display:flex;gap:12px;align-items:center"><span class="pts">'+S.points+' P</span><button class="linkbtn" onclick="go(\'hub\')">Dojo</button></div></div>';}
 function go(s){clearTimers();S.screen=s;S.err=null;render();}
 function render(){
-  const r={hub:rHub,quiz:rQuiz,drill:rDrill,kartei:rKartei,game:rGame,debrief:rDebrief,settings:rSettings,progress:rProgress,claude:rClaude,direkt:rDirekt,vokab:rVokab,auktion:rAuktion,praxis:rPraxis}[S.screen]||rHub;
+  const r={hub:rHub,quiz:rQuiz,drill:rDrill,kartei:rKartei,game:rGame,debrief:rDebrief,settings:rSettings,progress:rProgress,claude:rClaude,direkt:rDirekt,vokab:rVokab,auktion:rAuktion,praxis:rPraxis,meister:rMeister}[S.screen]||rHub;
   r();window.scrollTo(0,0);
 }
 // ---------- Einstellungen ----------
@@ -1090,6 +1216,7 @@ function rHub(){
     '<div class="focus" style="margin-top:8px"><span class="fl">MIKRO-AUFGABE HEUTE</span><div style="margin-top:2px">'+lw.task+'</div></div></details>';})()+
   '<button class="btn card gold" style="border:1px solid var(--gold)" onclick="startRandom(false)"><span class="label">ANWENDEN · ZUFALLSGEGNER</span><div class="serif" style="font-size:19px;margin-top:3px">Voll-Verhandlung starten →</div><div class="small" style="margin-top:3px">Ankauf, Verkauf, Nachlass oder Vermittlung am Kunstmarkt: alles zufällig, Gegnertyp verdeckt, geheime Eigenheiten. Fokus-Technik +15 P.</div></button>'+
   '<button class="btn" style="border:1px solid var(--ox)" onclick="startRandom(true)"><span class="label" style="color:var(--ox)">TEMPO · GEGEN DEN PERFEKTIONISMUS</span><div class="serif" style="font-size:17px;margin-top:3px">Blitz-Verhandlung (90 s pro Zug, max. 6 Züge)</div><div class="small" style="margin-top:3px">Entscheide mit unvollständiger Information. Zweimal zögern = Abbruch.</div></button>'+
+  '<button class="btn" style="border:1px solid var(--golddim)" onclick="go(\'meister\')"><span class="label">DEIN MEISTER · GEDÄCHTNIS & FÜHRUNG</span><div class="serif" style="font-size:17px;margin-top:3px">Der Meister-Salon →</div><div class="small" style="margin-top:3px">'+esc(meisterHubZeile())+'</div></button>'+
   '<div class="grid2" style="margin-top:10px">'+
   tile("startQuiz()","ERKENNEN","Taktik-Blitz","5 Züge · 20 s Countdown")+
   tile("startDrill()","KONTERN","Konter-Drill","Einzeln oder Eskalation (3 Angriffe · 30 s)")+
@@ -1133,7 +1260,7 @@ function rDirekt(){
 function subDirekt(){
   const el=document.getElementById("dx");if(!el||!el.value.trim())return;
   const r=direktScore(S.direkt.tasks[S.direkt.i],el.value.trim());
-  S.direkt.res=r;S.direkt.softSum+=r.softs;S.direkt.scoreSum+=r.score;S.points+=r.score;save();rDirekt();
+  S.direkt.res=r;S.direkt.softSum+=r.softs;S.direkt.scoreSum+=r.score;S.points+=r.score;if(S.mem)S.mem.xp=(S.mem.xp||0)+(r.score>=6?2:1);save();rDirekt();
 }
 // ---------- Fachwort-Kartei ----------
 function startVokab(){
@@ -1161,7 +1288,7 @@ function rVokab(){
 function gradeVok(ok){
   const c=S.vok.q[S.vok.i];const b=S.vocab[c.b]||1;
   S.vocab[c.b]=ok?Math.min(4,b+1):Math.max(1,b-1);
-  if(ok){S.vok.right++;S.points+=3;}
+  if(ok){S.vok.right++;S.points+=3;if(S.mem)S.mem.xp=(S.mem.xp||0)+1;}
   S.vok.i++;S.vok.open=false;save();rVokab();
 }
 // ---------- Auktionssaal ----------
@@ -1260,7 +1387,8 @@ function buildExport(){
 "Dimensionsprofil (Ø): "+DIMS7.map(d=>d.split(" (")[0]+" "+(p.dimAvg[d]!=null?p.dimAvg[d].toFixed(1):"–")).join(" | ")+"\n"+
 "Stil-Metriken: "+(p.mAvg?("Erstanker-Quote "+Math.round(p.mAvg.fnb*100)+"% | Ø Fragen/Runde "+p.mAvg.qs.toFixed(1)+" | Ø Labels "+p.mAvg.lab.toFixed(1)+" | Konzessionsdisziplin "+Math.round(p.mAvg.disc*100)+"% | Ø Nachrichtenlänge "+Math.round(p.mAvg.len)+" Zeichen"):"noch keine")+"\n"):"Noch keine Runden.\n")+
 "Blitz-Quote: "+S.stats.blitzRight+"/"+S.stats.blitzTotal+" | Konter-Drill Ø: "+(avgD()??"–")+"/10"+(S.stats.auk?" | Auktion Limitdisziplin: "+S.stats.auk.held+"/"+S.stats.auk.n:"")+"\n"+
-"Fachwort-Kartei (Fach 1 bis 4): "+vok.join("/")+" von "+VOKAB.length+"\n\n"+
+"Fachwort-Kartei (Fach 1 bis 4): "+vok.join("/")+" von "+VOKAB.length+"\n"+
+"MEISTER-GEDÄCHTNIS: "+memExportLine()+"\n\n"+
 "LETZTE RUNDEN (JSON):\n"+JSON.stringify(H)+"\n\n"+
 "PRAXIS-LOG / ERNSTFÄLLE (JSON):\n"+JSON.stringify(S.praxis.slice(-10))+"\n=== ENDE EXPORT ===";
 }
@@ -1334,7 +1462,7 @@ function rQuiz(){
 }
 function answerQuiz(i){if(S.qPicked!==null)return;clearInterval(qTimer);qTimer=null;S.qPicked=i;
   const q=S.quizSet[S.qIdx];const ok=i===q.correct;
-  S.stats.blitzTotal++;if(ok){S.stats.blitzRight++;S.points+=10+(S.qTime>12?5:0);}save();rQuiz();}
+  S.stats.blitzTotal++;if(ok){S.stats.blitzRight++;S.points+=10+(S.qTime>12?5:0);if(S.mem)S.mem.xp=(S.mem.xp||0)+2;}save();rQuiz();}
 function nextQuiz(){if(S.qIdx+1>=S.quizSet.length){go("hub");return;}S.qIdx++;S.qPicked=null;S.qTime=20;rQuiz();startTimer();}
 // ---------- Konter-Drill (einzeln + Eskalation) ----------
 function startDrill(){S.drillItem=pick(QUIZ);S.drillResult=null;S.esk=null;S.err=null;go("drill");}
@@ -1399,7 +1527,7 @@ async function submitDrill(){
   }else{
     res=offDrillScore(item,ans);
   }
-  S.points+=res.score||0;S.stats.drillSum+=res.score||0;S.stats.drillN++;
+  S.points+=res.score||0;S.stats.drillSum+=res.score||0;S.stats.drillN++;if(S.mem)S.mem.xp=(S.mem.xp||0)+((res.score||0)>=6?3:1);
   if(S.esk){S.esk.res=res;S.esk.scoreSum+=res.score||0;}
   else S.drillResult=res;
   save();rDrill();
@@ -1426,7 +1554,7 @@ function playChallenge(i){
   beginRound(LEVELS[c.levelId-1],false,sc);
 }
 async function beginRound(level,hidden,customSc){
-  S.level=level;S.levelHidden=hidden;S.sc=customSc||buildScenario();S.msgs=[];S.ending=false;S.debrief=null;S.err=null;S.turboBonus=false;
+  S.level=level;S.levelHidden=hidden;S.sc=customSc||buildScenario();if(!customSc&&S.mem&&S.mem.auftrag)S.sc.focus=S.mem.auftrag.text;S.msgs=[];S.ending=false;S.debrief=null;S.err=null;S.turboBonus=false;
   S.turbo=S.turboOn?{left:6,misses:0,t:90}:null;
   S.off=newOff(S.sc,level);
   if(S.engine==="api"&&S.apiKey){
@@ -1544,6 +1672,7 @@ async function endRound(outcome){
   const dims={};(p.dimensionen||[]).forEach(d=>{if(DIMS7.includes(d.name))dims[d.name]=d.score;});
   S.history.push({date:today(),titel:(S.turbo?"⚡ ":"")+S.sc.title,role:S.sc.role,level:S.level.name,gesamt:p.gesamt,drill:p.drill||"",
     dims,m:{qs:a.qs,lab:a.labels,named:a.named,conc:a.conc,gegen:a.gegen,len:a.avgLen,n:a.nMsgs,soft:a.soft,fnb:S.off.firstNumBy||"none"}});
+  memAfterRound(p);
   save();S.loading=false;S.turbo=null;rDebrief();
 }
 function rDebrief(){
@@ -1565,7 +1694,7 @@ function rDebrief(){
   '<div style="display:flex;gap:8px;margin-top:18px;flex-wrap:wrap"><button class="btn primary inline" onclick="startRandom(false)">Nächster Zufallsgegner</button><button class="btn inline" style="margin-top:0;border-color:var(--ox);color:var(--ox)" onclick="startRandom(true)">Blitz-Runde</button><button class="btn inline" style="margin-top:0" onclick="go(\'progress\')">Fortschritt</button><button class="btn paper inline" onclick="go(\'hub\')">Zum Dojo</button></div>';
 }
 // ================= START =================
-load();S.day=today();render();
+load();S.day=today();memTick();render();
 </script>
 </body>
 </html>
