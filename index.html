@@ -538,7 +538,8 @@ function newOff(sc,level){
     empath:sc.mods.some(m=>m.includes("dünnhäutig")),chatty:sc.mods.some(m=>m.includes("redselig")),
     heart:sc.mods.some(m=>m.includes("gute Hände")),liar:sc.mods.some(m=>m.includes("Familienbesitz")),
     flaw:sc.mods.some(m=>m.includes("Wasserfleck")),
-    presupp:sc.mods.some(m=>m.includes("Präsuppositionen")),unity:sc.mods.some(m=>m.includes("Unity")),primer:sc.mods.some(m=>m.includes("Primer"))};
+    presupp:sc.mods.some(m=>m.includes("Präsuppositionen")),unity:sc.mods.some(m=>m.includes("Unity")),primer:sc.mods.some(m=>m.includes("Primer")),
+    answered:{},sinceTactic:0,mesoPick:false};
 }
 const fmtE=n=>n.toLocaleString("de-DE");
 function offAccept(o,sc,price){o.acceptedAt=price;
@@ -585,8 +586,59 @@ function offOpener(sc,level,o){
   o.anchored=true;o.firstNumBy="opp";
   return "Hm. Nett, aber ehrlich gesagt: solche Sachen bekomme ich jede Woche angeboten. "+fmtE(o.cur)+" Euro, mehr kann ich da nicht machen.";
 }
+function offAnswer(t,sc,level,o){
+  const seen=k=>{const was=o.answered[k];o.answered[k]=(o.answered[k]||0)+1;return was;};
+  const oppSells=o.oppHigh;
+  // Schweigen des Spielers: Stille macht der Figur Druck (belohnt G.4)
+  if(/^\s*(\.\.\.|\u2026|\(schweig|\(sagt nichts|\(wartet|\(stille|\(pause)/i.test(t)){o.credits+=0.5;
+    if(o.leaks===0){o.leaks=1;return "(hält die Stille nur kurz aus) Also gut, ich sag Ihnen was: "+(o.heart?"Mir geht es weniger ums Geld als darum, dass es jemand zu schätzen weiß.":"Lange will ich mich mit der Sache ehrlich gesagt nicht mehr beschäftigen.");}
+    return pick(["(räuspert sich) Sie können schweigen, das muss man Ihnen lassen. Also: Wo stehen wir?","(schaut zum Fenster) Gut. Dann sage eben ich etwas: Machen Sie mir einen Vorschlag."]);}
+  // Begrüßung / Smalltalk ohne Frage
+  if(/^(hallo|servus|grüß gott|guten (tag|morgen|abend)|schönen guten)/i.test(t.trim())&&t.length<80&&!t.includes("?"))
+    return "Grüß Gott. Schauen Sie es sich in aller Ruhe an, dann reden wir.";
+  // Accusation Audit des Spielers zu Beginn
+  if(RX.audit.test(t)&&o.rounds<=2)return "(winkt ab) Unverschämt? Sagen wir: mutig. Aber reden kann man über alles, dafür sitzen wir ja hier.";
+  // Zustand / Rückseite (nur wenn die Figur verkauft; Mangel-Fall ist vorher behandelt)
+  if(oppSells&&/(zustand|rückseite|craquel|retusche|schaden|mängel|mangel|restaur|firnis|riss|bereibung)/i.test(t)){
+    if(seen("zustand"))return "Zum Zustand habe ich Ihnen alles gesagt. Schauen Sie selbst, das Licht hier ist ehrlich.";
+    return "Für das Alter ist es ordentlich beieinander: übliches Craquelé, der Rahmen hat an zwei Ecken kleine Bereibungen. Nichts, was einen Kenner schreckt.";}
+  // Provenienz / Herkunft (Lügen-Fall ist vorher behandelt)
+  if(oppSells&&/(provenienz|herkunft|woher (stammt|kommt|haben)|seit wann|beleg|nachweis|geschichte des (bildes|werks))/i.test(t)){
+    if(seen("prov"))return "Wie gesagt: aus der Familie beziehungsweise dem Nachlass. Mehr Papiere habe ich nicht, so ehrlich bin ich.";
+    return "Das hing jahrzehntelang bei uns, beziehungsweise es kommt aus dem Nachlass. Rechnungen von damals gibt es keine mehr, aber es war nie woanders.";}
+  // Motivation / Warum verkaufen bzw. kaufen
+  if(/(warum|wieso|weshalb|wie kommt es).{0,50}(verkauf|kauf|trennen|abgeben|interess|hergeben)/i.test(t)||/was ist (der|ihr) (hintergrund|anlass|grund)/i.test(t)){
+    o.credits+=0.5;
+    if(seen("motiv"))return "Die Gründe habe ich Ihnen genannt, und an der Zahl ändern sie nichts.";
+    const m=sc.hiddenBrief.match(/Motivation: ([^.]+\.)/);
+    if(m&&o.leaks<2){o.leaks=Math.max(o.leaks,1);return "Wenn Sie es genau wissen wollen: "+m[1]+" Aber deswegen verschenke ich noch lange nichts.";}
+    return oppSells?"Es ist einfach Zeit, sich davon zu trennen. Mehr müssen Sie dazu nicht wissen.":"Ich suche so etwas schon eine Weile. Aber nicht um jeden Preis, damit das klar ist.";}
+  // Begründung der Gegner-Zahl
+  if(/(wie kommen sie (auf|zu)|woher (kommt|nehmen sie) die zahl|warum so (teuer|viel|wenig|hoch|niedrig)|wie begründen)/i.test(t)){
+    if(seen("zahl"))return "Die Rechnung habe ich Ihnen aufgemacht. Jetzt wäre einmal eine Zahl von Ihnen dran.";
+    return level.id>=3?"Vergleichbare Stücke haben zuletzt deutlich mehr gebracht, mit Aufgeld wohlgemerkt. Meine Zahl ist da eher freundlich gerechnet.":"Das ist mein Gefühl für den Wert. Und so falsch liege ich damit selten, glauben Sie mir.";}
+  // Details zum Werk
+  if(oppSells&&/(maße|größe|format|signatur|signiert|leinwand|datiert|welcher rahmen|original.?rahmen)/i.test(t)){
+    if(seen("detail"))return "Messen Sie gern nach, ich habe nichts zu verbergen.";
+    return "Signiert ist es, unten rechts. Ordentliches Format, und der Rahmen ist der originale, soweit ich das beurteilen kann.";}
+  // Zeit / Eile / Frist
+  if(/(eilig|zeitdruck|wie schnell|bis wann|welche frist|pressiert)/i.test(t)){
+    if(seen("zeit"))return "Zur Zeitfrage ist alles gesagt, finde ich.";
+    return o.impatient?"Ich habe schlicht keine Lust, das ewig zu ziehen. Heute abschließen wäre mir am liebsten.":"Eilig habe ich es nicht. Aber unnötig in die Länge ziehen muss man es auch nicht.";}
+  // Andere Interessenten / Alternativen
+  if(/(andere interessent|noch jemand (dran|interessiert)|welche alternativen|wer noch|konkurrenz)/i.test(t)){
+    if(seen("alt"))return "Dazu habe ich gesagt, was zu sagen ist.";
+    return level.id>=2?"Angefragt haben schon Leute, so viel kann ich sagen. Wie ernsthaft, wird sich zeigen.":"Sie sind, ehrlich gesagt, der Erste, der sich richtig damit beschäftigt.";}
+  // Walk-away-Ansage ohne neue Zahl
+  if(RX.walk.test(t)){
+    if(o.credits>=2&&level.id>=2){const step=Math.max(o.pct?1:10,Math.round(Math.abs(o.cur-o.pain)*0.2/(o.pct?1:10))*(o.pct?1:10));
+      o.cur=o.oppHigh?Math.max(o.pain,o.cur-step):Math.min(o.pain,o.cur+step);
+      return "(hebt die Hand) Jetzt gehen S\u0027 doch nicht gleich. Ich kann auf "+(o.pct?o.cur+" Prozent":fmtE(o.cur)+" Euro")+", aber dann machen wir es per Handschlag fertig.";}
+    return "Dann müssen wir es wohl lassen. (zögert) ... Es sei denn, Sie nennen mir noch eine Zahl, über die man ernsthaft reden kann.";}
+  return null;
+}
 function offReply(userText,sc,level,o){
-  o.rounds++;
+  o.rounds++;o.mesoPick=false;
   const t=userText;const pct=o.pct;
   const named=RX.named.test(t),label=RX.label.test(t),weil=RX.weil.test(t)||RX.krit.test(t),
     gegen=RX.gegen.test(t),walk=RX.walk.test(t),insult=RX.insult.test(t),isQ=t.includes("?");
@@ -596,54 +648,75 @@ function offReply(userText,sc,level,o){
   if(isQ)o.q++;
   if(label)o.mood++;
   if(o.empath&&label)o.mood++;
-  if(named){o.mood+=(o.empath?0:0);o.credits++;if(o.lastTactic)o.tShown[o.lastTactic]="erkannt";}
+  if(named){o.credits++;if(o.lastTactic)o.tShown[o.lastTactic]="erkannt";}
   if(weil)o.credits+=0.5;if(walk)o.credits+=1;if(gegen)o.credits+=0.5;
-  // Mangel/Provenienz-Nachfrage
+  // Mangel/Provenienz-Nachfrage (geheime Eigenheiten haben Vorrang)
   if(o.flaw&&/(zustand|rückseite|mängel|mangel|schaden|wasser|retusche|restaur)/i.test(t)){o.flaw=false;o.tShown["Verschwiegener Mangel"]="erkannt";return "Hm. Wenn Sie schon so direkt fragen... rückseitig ist ein alter Wasserfleck, und oben links wurde mal retuschiert. Sieht man von vorn kaum, aber gut, jetzt wissen Sie es.";}
   if(o.liar&&/(provenienz|herkunft|beleg|nachweis|seit wann|woher)/i.test(t)&&Math.random()<0.7){return "Das ist... also, das war schon immer bei uns, glaube ich. Genau belegen kann ich das jetzt nicht, die Unterlagen sind irgendwo. Aber das spielt doch keine Rolle, oder?";}
   // Zahlen des Spielers
   const ns=parseNums(t,pct);
   let offer=null;
-  if(ns.length){offer=o.oppHigh?Math.min(...ns):(pct?Math.max(...ns):Math.max(...ns));
+  if(ns.length){
+    if(RX.meso.test(t)&&ns.length>=2){offer=o.oppHigh?Math.max(...ns):Math.min(...ns);o.mesoPick=true;}
+    else offer=o.oppHigh?Math.min(...ns):Math.max(...ns);
     if(!o.firstNumBy)o.firstNumBy="player";
     o.playerOffers.push(offer);}
-  // Leaks bei guter Informationsarbeit
-  if(!offer&&(o.q>=2&&o.leaks===0)){o.leaks=1;return (o.chatty?"Ach, wissen Sie, ":"")+"ganz ehrlich: Ewig will ich mich mit der Sache nicht mehr beschäftigen. "+(o.heart?"Mir ist vor allem wichtig, dass es in gute Hände kommt.":"Es soll einfach sauber über die Bühne gehen.");}
-  if(!offer&&(o.q>=4&&o.leaks===1)){o.leaks=2;return "Zwischen uns: Beim Preis ist schon noch ein bisserl Luft, wenn der Rest passt. Aber Sie müssen mir auch entgegenkommen.";}
   if(!offer){
-    // Taktikzeile oder Nachfrage
+    // 1) Benannte Taktik entwaffnet
+    if(named&&o.lastTactic){o.sinceTactic=0;return "Gut, Sie kennen die Spielchen offenbar. Lassen wir das. Dann sagen Sie mir eine Zahl, über die man ernsthaft reden kann.";}
+    // 2) Inhaltlich passende Antwort auf das, was Phillip sagt
+    const topical=offAnswer(t,sc,level,o);
+    if(topical){o.sinceTactic++;
+      const bank=offTactics(o,sc,level);
+      if(level.id>=2&&o.sinceTactic>=3&&bank.length&&Math.random()<0.6){
+        let pool=bank.filter(b=>o.tShown[b[0]]!=="erkannt");if(!pool.length)pool=bank;
+        const pickT=pool[Math.floor(Math.random()*pool.length)];o.lastTactic=pickT[0];o.sinceTactic=0;
+        if(!o.usedTactics.includes(pickT[0]))o.usedTactics.push(pickT[0]);
+        return topical+" "+pickT[1];}
+      return topical;}
+    // 3) Reines Labeling: die Figur öffnet sich
+    if(label&&!isQ){
+      if(o.leaks===0){o.leaks=1;return "(nickt langsam) Da haben Sie ein feines Gespür. Es stimmt schon: "+(o.heart?"mir ist am wichtigsten, dass es in gute Hände kommt.":"ich will die Sache einfach sauber vom Tisch haben.");}
+      return "(nickt) Mag sein, dass Sie recht haben. Aber am Ende zählt die Zahl: Wo stehen wir?";}
+    // 4) Fragenarbeit wird mit Information belohnt
+    if(o.q>=2&&o.leaks===0){o.leaks=1;return (o.chatty?"Ach, wissen Sie, ":"")+"ganz ehrlich: Ewig will ich mich mit der Sache nicht mehr beschäftigen. "+(o.heart?"Mir ist vor allem wichtig, dass es in gute Hände kommt.":"Es soll einfach sauber über die Bühne gehen.");}
+    if(o.q>=4&&o.leaks===1){o.leaks=2;return "Zwischen uns: Beim Preis ist schon noch ein bisserl Luft, wenn der Rest passt. Aber Sie müssen mir auch entgegenkommen.";}
+    // 5) Stufe 1 bleibt kooperativ
+    if(level.id===1)return isQ?"Gute Frage. "+(o.heart?"Mir ist ehrlich gesagt am wichtigsten, dass es jemand zu schätzen weiß.":"Ich sage Ihnen alles, was ich weiß. Fragen Sie ruhig."):"Ich höre. Erzählen Sie weiter, oder machen Sie mir ein Angebot.";
+    // 6) Frage ohne Treffer: kurz beantworten statt Taktik abfeuern
+    if(isQ&&o.sinceTactic<2){o.sinceTactic++;return pick(["Hm. (überlegt) So genau kann ich Ihnen das nicht sagen. Aber Sie fragen viel und bieten wenig: Was schwebt Ihnen denn vor?","Darauf habe ich keine bessere Antwort als: Kommen Sie zur Sache. Was ist Ihnen das Werk wert?"]);}
+    // 7) Taktikzeile als Druckmittel
     const bank=offTactics(o,sc,level);
-    if(level.id===1)return isQ?"Gute Frage. "+(o.heart?"Mir ist ehrlich gesagt am wichtigsten, dass es jemand zu schätzen weiß.":"Ich sage Ihnen alles, was ich weiß. Fragen Sie ruhig."):"Ich höre.";
     if(bank.length){let pool=bank.filter(b=>o.tShown[b[0]]!=="erkannt");if(!pool.length)pool=bank;
-      const pickT=pool[Math.floor(Math.random()*pool.length)];o.lastTactic=pickT[0];
+      const pickT=pool[Math.floor(Math.random()*pool.length)];o.lastTactic=pickT[0];o.sinceTactic=0;
       if(!o.usedTactics.includes(pickT[0]))o.usedTactics.push(pickT[0]);
-      if(named)return "Gut, Sie kennen die Spielchen offenbar. Lassen wir das. Dann sagen Sie mir eine Zahl, über die man ernsthaft reden kann.";
       return pickT[1];}
     return "Dann machen Sie mir ein Angebot.";
   }
-  // Angebotslogik
-  const dist=o.oppHigh?(o.cur-o.pain):(o.pct?(o.pain-o.cur):(o.pain-o.cur));
+  // ---- Angebotslogik ----
+  const ack=(RX.krit.test(t)?pick(["Mit dem Zustand haben Sie nicht ganz unrecht. ","Ihre Vergleiche sind nicht dumm, das gebe ich zu. "]):"")+
+    (label?"(nickt) ":"")+
+    (o.mesoPick?"Von Ihren Varianten ist die mit "+(pct?offer+" Prozent":fmtE(offer)+" Euro")+" die einzige, über die man reden kann. ":"");
+  const dist=o.oppHigh?(o.cur-o.pain):(o.pain-o.cur);
   const acceptPoint=o.oppHigh?Math.max(o.pain,Math.round(o.cur-dist*Math.min(0.85,0.25+0.08*o.rounds+0.12*o.credits+0.05*o.mood))):
     Math.min(o.pain,Math.round(o.cur+dist*Math.min(0.85,0.25+0.08*o.rounds+0.12*o.credits+0.05*o.mood)));
-  const goodEnough=o.oppHigh?offer>=acceptPoint:offer<=acceptPoint?false:offer<=o.pain; // Verkäufer-Fall unten sauber
+  const withGegen=r=>gegen?r+" Und was Sie als Bedingung genannt haben: geht in Ordnung, das gehört zum Handschlag dazu.":r;
   if(o.oppHigh){
-    if(offer>=o.cur)return offAccept(o,sc,offer);
-    if(offer>=acceptPoint&&o.rounds>=2)return offAccept(o,sc,offer);
+    if(offer>=o.cur)return withGegen(offAccept(o,sc,offer));
+    if(offer>=acceptPoint&&o.rounds>=2)return withGegen(offAccept(o,sc,offer));
     if(offer<o.pain*0.5&&level.id>=2)return "(schüttelt den Kopf) Das ist kein Angebot, das ist eine Beleidigung fürs Bild. Kommen Sie mir mit etwas Ernsthaftem.";
-    // Gegenangebot
     const step=Math.max(10,Math.round(dist*(0.12+0.1*Math.min(3,o.credits))/10)*10);
     o.cur=Math.max(o.pain,o.cur-step);
-    const bank=offTactics(o,sc,level);const extra=(level.id>=2&&Math.random()<0.5&&bank.length)?" "+bank[Math.floor(Math.random()*bank.length)][1]:"";
-    return (level.id>=2&&Math.random()<0.4?"(atmet hörbar ein) ":"")+"Da kann ich nicht mit. Ich kann auf "+(pct?o.cur+" Prozent":fmtE(o.cur)+" Euro")+" runtergehen, aber dann sind wir wirklich am Ende der Fahnenstange."+extra;
+    const bank=offTactics(o,sc,level);const extra=(level.id>=2&&Math.random()<0.4&&bank.length)?" "+bank[Math.floor(Math.random()*bank.length)][1]:"";
+    return ack+(level.id>=2&&!ack&&Math.random()<0.4?"(atmet hörbar ein) ":"")+"Da kann ich nicht mit. Ich kann auf "+(pct?o.cur+" Prozent":fmtE(o.cur)+" Euro")+" runtergehen, aber dann sind wir wirklich am Ende der Fahnenstange."+extra;
   } else {
-    // Gegner kauft (will niedrig) oder Provision (will niedrig)
-    if(offer<=o.cur)return offAccept(o,sc,offer);
-    if(offer<=acceptPoint||(offer<=o.pain&&o.rounds>=4&&o.credits>=2))return offAccept(o,sc,offer);
+    if(offer<=o.cur)return withGegen(offAccept(o,sc,offer));
+    if(offer<=acceptPoint||(offer<=o.pain&&o.rounds>=4&&o.credits>=2))return withGegen(offAccept(o,sc,offer));
     if(offer>o.pain*1.8&&level.id>=2)return "(lacht) Jetzt bleiben wir mal auf dem Teppich. Für das Geld bekomme ich zwei davon.";
     const step=Math.max(pct?1:10,Math.round(Math.abs(dist)*(0.12+0.1*Math.min(3,o.credits))/(pct?1:10))*(pct?1:10));
     o.cur=Math.min(o.pain,o.cur+step);
-    const bank=offTactics(o,sc,level);const extra=(level.id>=2&&Math.random()<0.5&&bank.length)?" "+bank[Math.floor(Math.random()*bank.length)][1]:"";
-    return "Puh. Ich kann auf "+(pct?o.cur+" Prozent":fmtE(o.cur)+" Euro")+" hoch, mehr gibt es bei mir dafür nicht her."+extra;
+    const bank=offTactics(o,sc,level);const extra=(level.id>=2&&Math.random()<0.4&&bank.length)?" "+bank[Math.floor(Math.random()*bank.length)][1]:"";
+    return ack+"Puh. Ich kann auf "+(pct?o.cur+" Prozent":fmtE(o.cur)+" Euro")+" hoch, mehr gibt es bei mir dafür nicht her."+extra;
   }
 }
 // ---------- Offline-Trainer (heuristisches Gutachten) ----------
