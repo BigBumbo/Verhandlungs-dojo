@@ -102,6 +102,10 @@
   details summary:hover{color:var(--gold);}
   .grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px;}
   @media(max-width:480px){.grid2{grid-template-columns:1fr;}}
+  .chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;}
+  .chip{background:#0D1926;border:1px solid var(--line);color:var(--paper);font-size:12px;line-height:1.4;padding:7px 10px;cursor:pointer;text-align:left;max-width:100%;transition:border-color .15s;}
+  .chip:hover{border-color:var(--golddim);}
+  .chip b{display:block;color:var(--gold);font-weight:600;font-size:9px;letter-spacing:.14em;text-transform:uppercase;margin-bottom:2px;}
   .err{color:#D98A7C;font-size:13px;margin-top:8px;}
   .think{color:var(--sage);font-family:Georgia,serif;font-style:italic;margin-top:12px;}
   .think::after{content:"";animation:dots 1.4s steps(4,end) infinite;}
@@ -1136,6 +1140,7 @@ function newAuftrag(){
 function memAfterRound(deb){
   const M=S.mem;if(!M)return;
   M.xp=(M.xp||0)+Math.round((deb.gesamt||0)/10);
+  if(S.choiceStats)M.xp+=(S.choiceStats.gut||0)*2;
   (deb.taktiken_gegner||[]).forEach(t=>{const k=String(t.taktik).slice(0,60);
     if(t.erkannt)M.erkannt[k]=(M.erkannt[k]||0)+1;else M.missed[k]=(M.missed[k]||0)+1;});
   if(deb.fokus&&deb.fokus.erfuellt)M.xp+=5;
@@ -1627,7 +1632,7 @@ function playChallenge(i){
   beginRound(LEVELS[c.levelId-1],false,sc);
 }
 async function beginRound(level,hidden,customSc){
-  S.level=level;S.levelHidden=hidden;S.sc=customSc||buildScenario();if(!customSc&&S.mem&&S.mem.auftrag)S.sc.focus=S.mem.auftrag.text;S.msgs=[];S.ending=false;S.debrief=null;S.err=null;S.turboBonus=false;
+  S.level=level;S.levelHidden=hidden;S.sc=customSc||buildScenario();if(!customSc&&S.mem&&S.mem.auftrag)S.sc.focus=S.mem.auftrag.text;S.msgs=[];S.choiceStats={gut:0,mittel:0,schlecht:0};S.lastChoiceNote=null;S.choices=[];S.ending=false;S.debrief=null;S.err=null;S.turboBonus=false;
   S.turbo=S.turboOn?{left:6,misses:0,t:90}:null;
   S.off=newOff(S.sc,level);
   if(S.engine==="api"&&S.apiKey){
@@ -1674,12 +1679,162 @@ function msgHtml(m){
   const me=m.role==="user";
   return '<div class="chatline '+(me?"me":"them")+'"><div class="who">'+(me?"DU":'<span class="miniav">'+avatarSVG(S.sc.opponentName+S.sc.title,22)+'</span>'+esc(S.sc.opponentName.toUpperCase()))+'</div><div class="bubble">'+esc(m.content)+'</div></div>';
 }
+// ---------- Antwort-Impulse (kontextsensitive Vorschläge) ----------
+function krumm(x){const v=Math.max(30,Math.round(x/10)*10-15);return v;}
+function mirrorOf(txt){
+  const clean=String(txt).replace(/\([^)]*\)/g," ").replace(/["\u201E\u201C\u2026]/g," ").trim();
+  const ws=clean.split(/\s+/).filter(w=>w.length>1);
+  if(ws.length<2)return null;
+  const tail=ws.slice(-3).join(" ").replace(/[.,!?;:]+$/,"");
+  return tail?tail.charAt(0).toUpperCase()+tail.slice(1)+" \u2026?":null;
+}
+const TAKTIK_KONTER_CHIP={
+mitte:"Die Mitte ist keine Begründung. Bleiben wir bei den Kriterien: Zustand und Vergleichszuschläge.",
+deadline:"Wenn morgen jemand mit Anzahlung kommt, warum reden wir dann heute? Ich entscheide nach dem Werk, nicht nach der Uhr.",
+sozial:"Fremde Nachfrage ist eine Behauptung, kein Preisargument. Zurück zum Werk.",
+flinch:"Ich bleibe bei meiner Zahl, weil Zustand und Vergleiche sie tragen.",
+telefon:"Dann holen wir den Entscheider dazu. Was würden denn Sie selbst entscheiden?",
+schmeichel:"Danke. Und genau deshalb kenne ich die Vergleichszuschläge. Mein Angebot steht.",
+schuld:"Die Geste ehrt mich, und sie ist von der Sache getrennt. Zur Zahl:",
+zustand:"Was genau, und was würde die Restaurierung kosten? Dann rechnen wir es konkret.",
+vergleich:"Zuschlag oder Schätzpreis? Gleicher Zustand, gleiche Größe? Legen wir die Belege nebeneinander.",
+schweig:"Wie kommen Sie auf Ihre Zahl?",
+status:"Dann nutzen wir die Zeit gut. Ich habe drei Fragen zum Zustand.",
+optionen:"Keins von beiden. Reden wir über eine dritte Möglichkeit.",
+daumen:"Das Herz sucht aus, der Kopf zahlt.",
+unity:"Gerade unter Landsleuten gelten faire Preise. Zugehörigkeit ist kein Rabattgrund.",
+presupp:"Bevor wir über Übergabetage reden: Beim Preis sind wir noch nicht zusammen.",
+priming:"Interessant. Meine Referenz sind konkrete Zuschläge, und die lege ich Ihnen gern hin.",
+endow:"Nur mit schriftlichem Rückgaberecht, und mein Limit steht vorher fest.",
+exklusiv:"Das ehrt mich, und am Marktwert ändert es nichts.",
+vertrau:"Das ehrt mich, und am Marktwert ändert es nichts.",
+letzt:"Dann respektiere ich das. Mein Angebot bleibt stehen, falls Sie es sich anders überlegen.",
+zaehl:"Zählen wir Konzessionen nach Wert, nicht nach Anzahl.",
+frage:"Gute Frage. Was schlagen Sie vor?",
+desint:"Dann haben wir ja beide Zeit. Erzählen Sie: Warum verkaufen Sie überhaupt?"};
+function fokusChip(sc,o){
+  const fi=FOCI.indexOf(sc.focus);const buyer=sc.roleKey==="kaeufer";const pct=o.pct;
+  const ziel=pct?14:(buyer?krumm(sc.fair*0.55):krumm(sc.fair*1.08));
+  const z=pct?ziel+" Prozent":ziel+" Euro";
+  const T=[
+  "Der Zustand und die Vergleichszuschläge tragen genau eine Zahl: "+z+".",
+  "Wie kommt es, dass Sie gerade jetzt "+(o.oppHigh?"verkaufen":"kaufen wollen")+"?",
+  "Es klingt, als wäre Ihnen wichtig, dass \u2026",
+  "Wenn ich Ihnen da entgegenkomme, was bekomme ich dafür?",
+  null,
+  "Sie halten mich gleich vermutlich für unverschämt. Hören Sie mir trotzdem kurz zu.",
+  "Ich sehe zwei Wege: "+z+" sofort und unkompliziert, oder etwas mehr mit Rahmen und Abholung. Was passt Ihnen besser?",
+  "Legen wir die Vergleichszuschläge nebeneinander, dann hat der Preis eine Grundlage.",
+  "Das Spiel kenne ich. Zurück zur Sache.",
+  z+".",
+  "Bevor wir über Zahlen sprechen: Schauen wir uns Zustand und Vergleichszuschläge an.",
+  "Zu dem Werk gehört eine Geschichte: Es stammt aus \u2026 Erst die, dann die Zahl.",
+  "Unabhängig vom Ausgang: Das Gespräch war mir ein Vergnügen. Eine Kleinigkeit lege ich Ihnen dazu."];
+  const txt=fi>=0?T[fi]:null;
+  return txt?{tag:"Fokus dieser Runde",text:txt}:null;
+}
+function suggestReplies(){
+  const sc=S.sc,o=S.off;if(!sc||!o)return [];
+  const lastOpp=[...S.msgs].reverse().find(m=>m.role==="assistant");
+  const lo=lastOpp?lastOpp.content:"";
+  const oppNums=parseNums(lo,o.pct);
+  const buyer=sc.roleKey==="kaeufer";const pct=o.pct;
+  const ziel=pct?14:(buyer?krumm(sc.fair*0.55):krumm(sc.fair*1.08));
+  const z=pct?ziel+" Prozent":ziel+" Euro";
+  const chips=[];
+  const fc=fokusChip(sc,o);if(fc)chips.push(fc);
+  // Situativ: erkannte Taktik der Gegenseite kontern
+  if(o.lastTactic&&TAKTIK_KONTER_CHIP[o.lastTactic]&&o.tShown[o.lastTactic]!=="erkannt")
+    chips.push({tag:"Taktik kontern",text:TAKTIK_KONTER_CHIP[o.lastTactic]});
+  // Situativ: die Gegenseite hat eine Zahl genannt
+  if(oppNums.length&&!chips.some(c=>c.tag==="Taktik kontern")){
+    chips.push({tag:"Kalibrierte Frage",text:"Wie kommen Sie genau auf diese Zahl?"});
+    if(!o.playerOffers.length)chips.push({tag:"Gegenanker mit Weil",text:"Meine Recherche zu Zustand und Zuschlägen sagt etwas anderes. Deshalb liegt mein Angebot bei "+z+"."});
+  }
+  // Fragenphase: noch keine eigene Zahl
+  if(!o.playerOffers.length&&chips.length<3){
+    chips.push({tag:"Informationsmacht",text:(o.oppHigh?"Was ist Ihnen bei dem Verkauf am wichtigsten: Tempo, Preis oder gute Hände?":"Was genau suchen Sie, und woran machen Sie den Wert fest?")});
+  }
+  // Labeling & Spiegeln als Standardwerkzeuge
+  if(chips.length<3)chips.push({tag:"Labeling (Voss)",text:"Es klingt, als wäre Ihnen wichtig, dass die Sache sauber über die Bühne geht."});
+  const mir=mirrorOf(lo);
+  if(mir&&chips.length<4)chips.push({tag:"Spiegeln",text:mir});
+  // Konzessionsdisziplin, wenn schon Zahlen im Spiel
+  if(o.playerOffers.length&&chips.length<4)chips.push({tag:"Gegenforderung",text:"Wenn ich mich da bewege, was bekomme ich dafür?"});
+  // Schweigen als letzter Impuls
+  if(chips.length<4)chips.push({tag:"Schweigen (G.4)",text:"\u2026"});
+  return chips.slice(0,4);
+}
+function useChip(i){
+  const c=(S.chips||[])[i];if(!c)return;
+  const ta=document.getElementById("chatin");if(!ta)return;
+  ta.value=c.text;ta.focus();
+  try{ta.setSelectionRange(ta.value.length,ta.value.length);}catch(e){}
+}
+// ---------- Zug-Auswahl: 1 starke, 1 passable, 2 schwache Antworten ----------
+function rnd10(x,pct){return Math.max(pct?1:20,Math.round(x/(pct?1:10))*(pct?1:10));}
+function stepTo(from,to,frac,pct){return rnd10(from+(to-from)*frac,pct);}
+function buildChoices(){
+  const sc=S.sc,o=S.off;if(!sc||!o)return [];
+  const pct=o.pct,buyer=o.oppHigh;
+  const lastOpp=[...S.msgs].reverse().find(m=>m.role==="assistant");
+  const lo=lastOpp?lastOpp.content:"";
+  const oppNums=parseNums(lo,pct);
+  const fmtZ=n=>pct?n+" Prozent":fmtE(n)+" Euro";
+  const fair=sc.fair;
+  const myLast=o.playerOffers.length?o.playerOffers[o.playerOffers.length-1]:null;
+  const gutAnker=pct?14:(buyer?krumm(fair*0.55):krumm(fair*1.15));
+  let A;
+  const t=(o.lastTactic&&o.tShown[o.lastTactic]!=="erkannt"&&TAKTIK_KONTER_CHIP[o.lastTactic])?o.lastTactic:null;
+  if(t){
+    const give=myLast!=null?stepTo(myLast,o.cur,0.45,pct):(buyer?rnd10(fair*0.85,pct):rnd10(fair*0.8,pct));
+    A=[
+    {q:"gut",note:"Taktik erkannt und ruhig gekontert, ohne einen Cent Bewegung.",text:TAKTIK_KONTER_CHIP[t]},
+    {q:"mittel",note:"Standhaft geblieben — aber die Taktik blieb unbenannt, sie kommt wieder.",text:"Da bin ich anderer Meinung. Mein Angebot steht, und dabei bleibt es erst einmal."},
+    {q:"schlecht",note:"Du hast genau auf die Taktik hin nachgegeben — das war ihr einziger Zweck.",text:"Na gut, dann gehe ich vielleicht noch ein Stück auf "+fmtZ(give)+". Aber wirklich nur, weil Sie es sind."},
+    {q:"schlecht",note:"Rechtfertigen plus Weichmacher: Wer argumentiert, verliert.",text:"Also ich glaube eigentlich schon, dass meine Einschätzung fair ist, weil ich mir das wirklich lange überlegt habe und ich ja auch irgendwie kalkulieren muss."}];
+  } else if(!o.playerOffers.length&&!oppNums.length){
+    A=[
+    {q:"gut",note:"Kalibrierte Frage, null Information preisgegeben: Discovery vor Zahlen.",text:buyer?"Bevor wir über Zahlen sprechen: Wie kommt es, dass Sie sich von dem Werk trennen?":"Was genau suchen Sie denn, und woran machen Sie für sich den Wert eines solchen Werks fest?"},
+    {q:"mittel",note:"Gute Frage, aber du hast deine Verliebtheit gezeigt — die Daumenschraube liegt jetzt auf dem Tisch.",text:buyer?"Ein wirklich schönes Stück, das gefällt mir sehr. Warum verkaufen Sie es denn?":"Schön, dass Sie da sind, das Werk ist eines meiner liebsten. Was führt Sie her?"},
+    {q:"schlecht",note:"Erste Zahl ohne Weil, rund statt präzise, mit Erlaubnisfrage — dein Filter in Reinform.",text:buyer?"Ich würde vielleicht so "+fmtZ(rnd10(fair*0.75,pct))+" sagen, wenn das für Sie in Ordnung ist?":"Ich hätte da eigentlich so an "+fmtZ(rnd10(fair*0.9,pct))+" gedacht, wäre das okay für Sie?"},
+    {q:"schlecht",note:"Motiv offengelegt und die Preisführung abgegeben — beides in einem Satz.",text:buyer?"Ich suche ehrlich gesagt schon lange genau so ein Motiv für über mein Sofa. Was soll es denn kosten?":"Ich brauche das Geld ehrlich gesagt für einen Ankauf nächste Woche. Was würden Sie denn geben?"}];
+  } else if(!o.playerOffers.length&&oppNums.length){
+    const on=buyer?Math.min(...oppNums):Math.max(...oppNums);
+    const mid=rnd10((on+gutAnker)/2,pct);
+    A=[
+    {q:"gut",note:"Fremden Anker benannt und stehen gelassen, eigener präziser Gegenanker mit Weil davor.",text:"Die "+fmtZ(on)+" lasse ich mal so stehen. Meine Recherche zu Zustand und Vergleichszuschlägen sagt etwas anderes, deshalb liegt mein Angebot bei "+fmtZ(gutAnker)+"."},
+    {q:"mittel",note:"Gute kalibrierte Frage — aber ohne Gegenanker verhandelst du weiter in seinem Referenzrahmen.",text:"Wie kommen Sie denn genau auf "+fmtZ(on)+"?"},
+    {q:"schlecht",note:"Du rechnest von SEINEM Anker aus — die teuerste Gewohnheit am Tisch.",text:(buyer?"Hm. "+fmtZ(rnd10(on*0.85,pct))+" könnte ich mir eventuell vorstellen, mehr eigentlich nicht.":"Hm. Unter "+fmtZ(rnd10(on*1.15,pct))+" kann ich eigentlich nicht, tut mir leid.")},
+    {q:"schlecht",note:"Die Mitte klingt fair, belohnt aber nur seinen extremen Anker.",text:"Wissen Sie was: Treffen wir uns einfach in der Mitte, bei "+fmtZ(mid)+". Dann sind wir beide fair."}];
+  } else {
+    const small=stepTo(myLast,o.cur,0.15,pct);
+    const big=stepTo(myLast,o.cur,0.5,pct);
+    A=[
+    {q:"gut",note:"Kleine Konzession, sofortige konkrete Gegenforderung — so bewegt man sich, ohne zu verlieren.",text:"Ich kann auf "+fmtZ(small)+" gehen — wenn "+(buyer?"der Rahmen und die Aufhängung mit dabei sind":"wir heute per Handschlag abschließen und Sie den Transport übernehmen")+"."},
+    {q:"mittel",note:"Sauber gehalten, mit Weil — aber keine neue Information gewonnen. Eine Frage hätte mehr bewegt.",text:"Ich bleibe bei "+fmtZ(myLast)+", weil die Vergleichszuschläge genau dort liegen."},
+    {q:"schlecht",note:"Große Konzession ohne Gegenforderung, dazu eine Entschuldigung — bares Geld verschenkt.",text:"Okay, "+fmtZ(big)+". Mehr geht dann aber wirklich nicht, tut mir leid."},
+    {q:"schlecht",note:"Bedürftigkeit und Zeitdruck selbst geliefert — jetzt kennt er deine Daumenschraube.",text:"Können wir uns nicht einfach einigen? Ich würde das ehrlich gesagt gern heute noch fix machen."}];
+  }
+  return shuffle(A);
+}
+function sendChoice(i){
+  const c=(S.choices||[])[i];if(!c||S.loading)return;
+  S.choiceStats=S.choiceStats||{gut:0,mittel:0,schlecht:0};
+  S.choiceStats[c.q]++;
+  S.lastChoiceNote={q:c.q,note:c.note};
+  sendText(c.text);
+}
 function rGame(){
   const unit=S.sc.roleKey==="vermittler"?"%":"€";
   let footer;
   if(!S.ending){
-    footer='<div class="inrow"><textarea id="chatin" rows="2" placeholder="Deine nächste Verhandlungszeile …"></textarea><button class="btn primary" id="sendbtn" onclick="sendMsg()">Senden</button></div>'+
-    '<div style="display:flex;gap:16px;margin-top:10px"><button class="linkbtn gold" onclick="askDeal()">Einigung erzielt</button><button class="linkbtn ox" onclick="endRound(\'KEINE EINIGUNG. Phillip ist aus der Verhandlung ausgestiegen (Walk-away).\')">Walk-away · beenden</button></div>';
+    S.choices=S.loading?[]:buildChoices();
+    const noteQ=S.lastChoiceNote?{gut:["STARK","var(--gold)"],mittel:["PASSABEL","var(--sage)"],schlecht:["SCHWACH","var(--ox)"]}[S.lastChoiceNote.q]:null;
+    const noteHtml=noteQ?'<div class="focus" style="border-left-color:'+noteQ[1]+'"><span class="fl" style="color:'+noteQ[1]+'">DEIN LETZTER ZUG: '+noteQ[0]+'</span><div style="margin-top:2px">'+esc(S.lastChoiceNote.note)+'</div></div>':"";
+    const optsHtml=S.choices.length?'<div class="small" style="margin:12px 0 4px">Wähle deinen nächsten Zug — genau eine Antwort ist stark:</div>'+S.choices.map((c,i)=>'<button class="opt" onclick="sendChoice('+i+')">'+esc(c.text)+'</button>').join(""):"";
+    footer=noteHtml+optsHtml+
+    '<div style="display:flex;gap:16px;margin-top:12px"><button class="linkbtn gold" onclick="askDeal()">Einigung erzielt</button><button class="linkbtn ox" onclick="endRound(\'KEINE EINIGUNG. Phillip ist aus der Verhandlung ausgestiegen (Walk-away).\')">Walk-away · beenden</button></div>';
   }else{
     footer='<div class="card gold">'+(S.turbo&&S.turbo.left<=0?'<div class="small" style="color:var(--ox);margin-bottom:6px">Zuglimit erreicht. Jetzt zählt nur noch: Deal oder kein Deal.</div>':"")+'<div style="font-size:14px">Worauf habt ihr euch geeinigt ('+unit+')?</div>'+
     '<div class="inrow"><input type="text" id="deal" inputmode="numeric" placeholder="'+(unit==="%"?"z. B. 14":"z. B. 450")+'"><button class="btn primary" onclick="confirmDeal()">Zum Gutachten</button></div>'+
@@ -1695,9 +1850,8 @@ function rGame(){
   window.scrollTo(0,document.body.scrollHeight);
   btStart();
 }
-async function sendMsg(){
-  const ta=document.getElementById("chatin");if(!ta||!ta.value.trim()||S.loading)return;
-  const text=ta.value.trim();
+async function sendText(text){
+  if(!text||S.loading)return;
   if(btT){clearInterval(btT);btT=null;}
   if(S.turbo)S.turbo.left--;
   S.msgs.push({role:"user",content:text});S.loading=true;S.err=null;rGame();
@@ -1744,7 +1898,7 @@ async function endRound(outcome){
   const a=analyzePlayer(S.sc,S.off);
   const dims={};(p.dimensionen||[]).forEach(d=>{if(DIMS7.includes(d.name))dims[d.name]=d.score;});
   S.history.push({date:today(),titel:(S.turbo?"⚡ ":"")+S.sc.title,role:S.sc.role,level:S.level.name,gesamt:p.gesamt,drill:p.drill||"",
-    dims,m:{qs:a.qs,lab:a.labels,named:a.named,conc:a.conc,gegen:a.gegen,len:a.avgLen,n:a.nMsgs,soft:a.soft,fnb:S.off.firstNumBy||"none"}});
+    dims,ch:Object.assign({},S.choiceStats),m:{qs:a.qs,lab:a.labels,named:a.named,conc:a.conc,gegen:a.gegen,len:a.avgLen,n:a.nMsgs,soft:a.soft,fnb:S.off.firstNumBy||"none"}});
   memAfterRound(p);
   save();S.loading=false;S.turbo=null;rDebrief();
 }
@@ -1756,6 +1910,7 @@ function rDebrief(){
     body=(S.err?'<div class="err">'+esc(S.err)+'</div>':"")+
     '<div class="paperbox" style="display:flex;gap:16px;align-items:center"><div class="stamp"><div class="n">'+d.gesamt+'</div><div class="s">VON 100</div></div><div class="serif" style="font-style:italic;font-size:14px;line-height:1.5">'+esc(d.klartext)+(S.turboBonus?" Blitz-Modus mit Abschluss: +10 P.":"")+'</div></div>'+
     '<div class="card"><span class="portrait">'+avatarSVG(S.sc.opponentName+S.sc.title,64,S.sc.opponentName)+'</span><span class="label">Dein Gegner war</span><div class="serif" style="font-size:16px;margin-top:4px">'+esc(S.sc.opponentName)+' · Stufe '+S.level.id+' · '+esc(S.level.name)+'</div><div class="small">Geheime Eigenheiten: '+esc(S.sc.mods.join(" · "))+'</div>'+(d.verdecktes?'<div style="font-size:13px;margin-top:6px">'+esc(d.verdecktes)+'</div>':"")+'<div style="clear:both"></div></div>'+
+    (S.choiceStats&&(S.choiceStats.gut+S.choiceStats.mittel+S.choiceStats.schlecht)>0?'<div class="card"><span class="label">Zugauswahl</span><div style="font-size:14px;margin-top:4px"><span style="color:var(--gold)">'+S.choiceStats.gut+'× stark</span> · <span style="color:var(--sage)">'+S.choiceStats.mittel+'× passabel</span> · <span style="color:var(--ox)">'+S.choiceStats.schlecht+'× schwach</span></div><div class="small" style="margin-top:4px">'+(S.choiceStats.schlecht===0?"Kein einziger schwacher Zug. So klingt Urteilsvermögen.":(S.choiceStats.gut>=S.choiceStats.schlecht?"Die schwachen Züge tarnen sich als vernünftig: Achte auf Weichmacher, Mitte-Vorschläge und Rechnen vom fremden Anker.":"Mehr schwache als starke Züge. Lies vor der nächsten Runde die Konter in der Technik-Kartei."))+'</div></div>':"")+
     (d.fokus?'<div class="card '+(d.fokus.erfuellt?"gold":"ox")+'"><span class="label">Fokus-Technik</span><div class="serif" style="font-size:15px;margin-top:4px;color:'+(d.fokus.erfuellt?"var(--gold)":"var(--ox)")+'">'+(d.fokus.erfuellt?"Umgesetzt. +15 Punkte":"Nicht umgesetzt.")+'</div><div style="font-size:13px;margin-top:4px">'+esc(d.fokus.kommentar)+'</div></div>':"")+
     '<div class="card">'+(d.dimensionen||[]).map(x=>'<div style="margin-bottom:14px"><div style="display:flex;justify-content:space-between"><span style="font-size:14px;font-weight:600">'+esc(x.name)+'</span><span class="serif" style="color:var(--gold)">'+x.score+'/10</span></div><div class="scorebar">'+Array.from({length:10}).map((_,i)=>'<span style="'+(i<x.score?("background:"+(x.score<=4?"var(--ox)":"var(--gold)")):"")+'"></span>').join("")+'</div><div class="small" style="margin-top:4px">'+esc(x.kommentar)+'</div></div>').join("")+'</div>'+
     '<div class="card"><span class="label">Taktiken der Gegenseite</span>'+((d.taktiken_gegner&&d.taktiken_gegner.length)?d.taktiken_gegner.map(t=>'<div style="font-size:13px;margin-top:4px;color:'+(t.erkannt?"var(--paper)":"var(--ox)")+'">'+(t.erkannt?"◆ erkannt: ":"◇ übersehen: ")+esc(t.taktik)+'</div>').join(""):'<div class="small" style="margin-top:4px">Taktikarm verlaufen.</div>')+
